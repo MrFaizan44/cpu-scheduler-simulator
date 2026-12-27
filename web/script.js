@@ -204,415 +204,364 @@ function compareAll(input, quantum) {
   ];
 }
 
+
+/* =====================================================================
+   INTERFACE
+   Everything above this line is the scheduling engine (fcfs, sjf,
+   priority, roundRobin, compareAll). Everything below draws the page.
+   ===================================================================== */
+const INKS = ["#2f5da8", "#2e7d62", "#a8571c", "#6e449a", "#a8365a", "#2f7e99", "#7a6a1f", "#4652a0"];
+const SHORT_NAMES = { "FCFS": "FCFS", "SJF (non-preemptive)": "SJF", "Priority (non-preemptive)": "Priority" };
+
 if (typeof document !== "undefined") {
-  const rowContainer = document.getElementById("process-rows");
-  const form = document.getElementById("simulation-form");
-  const algorithmSelect = document.getElementById("algorithm");
-  const quantumField = document.getElementById("quantum-field");
-  const quantumInput = document.getElementById("quantum");
-  const quantumError = document.getElementById("quantum-error");
-  const formError = document.getElementById("form-error");
-  const resultsContent = document.getElementById("results-content");
-  const themeToggle = document.getElementById("theme-toggle");
-  let nextRowId = 0;
-  let hasSubmitted = true;
+  const $ = (id) => document.getElementById(id);
+  const rows = $("process-rows");
+  const formError = $("form-error");
+  const quantumField = $("quantum-field");
+  const quantumInput = $("quantum");
+  const quantumError = $("quantum-error");
+  const chartBox = $("chart-scroll");
+  const scrub = $("scrub");
+  const clock = $("clock");
+  const playButton = $("play");
+  const stateBox = $("state");
+  const resultsBox = $("results");
+  const boardSub = $("board-sub");
 
-  function addProcessRow(process = { id: "", arrival: "", burst: "", priority: "" }) {
-    const rowId = nextRowId;
-    nextRowId += 1;
-    const row = document.createElement("tr");
-    row.dataset.rowId = String(rowId);
+  let algo = "fcfs";
+  let current = null;      // { processes, results: [result, ...], end }
+  let timer = null;
 
-    [
-      ["id", "ID", "text", "text"],
-      ["arrival", "Arrival", "text", "numeric"],
-      ["burst", "Burst", "text", "numeric"],
-      ["priority", "Priority", "text", "text"]
-    ].forEach(([field, label, type, inputmode]) => {
-      const cell = document.createElement("td");
-      const input = document.createElement("input");
-      const error = document.createElement("span");
-      const inputId = `process-${rowId}-${field}`;
-      input.id = inputId;
-      input.name = field;
-      input.type = type;
-      input.inputMode = inputmode;
-      input.autocomplete = "off";
-      input.className = `process-input${field === "id" ? " process-id" : ""}`;
-      input.value = process[field] ?? "";
-      input.setAttribute("aria-label", `${label}, process ${rowId + 1}`);
-      input.setAttribute("aria-describedby", `${inputId}-error`);
-      input.dataset.field = field;
-      error.id = `${inputId}-error`;
-      error.className = "field-error";
-      error.dataset.errorFor = field;
-      cell.append(input, error);
-      row.append(cell);
-    });
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const short = (name) => SHORT_NAMES[name] || name;
+  const fmt = (n) => n.toFixed(2);
 
-    const actionCell = document.createElement("td");
-    const deleteButton = document.createElement("button");
-    deleteButton.type = "button";
-    deleteButton.className = "delete-button";
-    deleteButton.textContent = "×";
-    deleteButton.setAttribute("aria-label", `Delete process ${rowId + 1}`);
-    deleteButton.addEventListener("click", () => {
-      row.remove();
-      validateAndMaybeRun();
-    });
-    actionCell.append(deleteButton);
-    row.append(actionCell);
-    rowContainer.append(row);
+  function inkFor(processes, id) {
+    const i = processes.findIndex((p) => p.id === id);
+    return i < INKS.length ? INKS[i] : `hsl(${(i * 137.5) % 360} 45% 38%)`;
   }
 
-  function setFieldError(input, message) {
-    input.setAttribute("aria-invalid", message ? "true" : "false");
-    const error = document.getElementById(`${input.id}-error`);
-    if (error) error.textContent = message;
+  /* ---------------- process rows ---------------- */
+  let rowCount = 0;
+  function addRow(p = { id: "", arrival: "", burst: "", priority: "" }) {
+    const n = rowCount++;
+    const tr = document.createElement("tr");
+    const fields = [["id", "ID"], ["arrival", "Arrival"], ["burst", "Burst"], ["priority", "Priority"]];
+    fields.forEach(([key, label]) => {
+      const td = document.createElement("td");
+      const input = document.createElement("input");
+      input.id = `p${n}-${key}`;
+      input.dataset.field = key;
+      input.value = p[key] ?? "";
+      input.autocomplete = "off";
+      input.inputMode = key === "id" ? "text" : "numeric";
+      input.setAttribute("aria-label", `${label}, row ${n + 1}`);
+      input.setAttribute("aria-describedby", `${input.id}-err`);
+      const err = document.createElement("span");
+      err.className = "field-error";
+      err.id = `${input.id}-err`;
+      if (key === "id") {
+        const wrap = document.createElement("div");
+        wrap.className = "id-cell";
+        const sw = document.createElement("span");
+        sw.className = "swatch";
+        sw.setAttribute("aria-hidden", "true");
+        wrap.append(sw, input);
+        td.append(wrap, err);
+      } else {
+        td.append(input, err);
+      }
+      tr.append(td);
+    });
+    const td = document.createElement("td");
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "remove";
+    rm.textContent = "×";
+    rm.setAttribute("aria-label", `Remove row ${n + 1}`);
+    rm.addEventListener("click", () => { tr.remove(); run(); });
+    td.append(rm);
+    tr.append(td);
+    rows.append(tr);
+  }
+
+  function setError(input, msg) {
+    input.setAttribute("aria-invalid", msg ? "true" : "false");
+    $(`${input.id}-err`).textContent = msg;
   }
 
   function readProcesses() {
-    const rows = [...rowContainer.querySelectorAll("tr")];
-    const seenIds = new Set();
-    const errors = [];
-    const processes = rows.map((row, index) => {
-      const fields = Object.fromEntries(
-        [...row.querySelectorAll("input")].map((input) => [input.dataset.field, input])
-      );
-      const id = fields.id.value.trim();
-      const arrivalText = fields.arrival.value.trim();
-      const burstText = fields.burst.value.trim();
-      const priorityText = fields.priority.value.trim();
-      let arrival;
-      let burst;
-      let priorityValue;
+    const seen = new Set();
+    let bad = false;
+    const list = [...rows.querySelectorAll("tr")].map((tr) => {
+      const f = Object.fromEntries([...tr.querySelectorAll("input")].map((i) => [i.dataset.field, i]));
+      const id = f.id.value.trim();
+      const a = f.arrival.value.trim();
+      const b = f.burst.value.trim();
+      const pr = f.priority.value.trim();
 
-      if (!id) {
-        setFieldError(fields.id, "Enter a process ID.");
-        errors.push(`Process ${index + 1} needs an ID.`);
-      } else if (seenIds.has(id)) {
-        setFieldError(fields.id, "Process IDs must be unique.");
-        errors.push(`Process ID "${id}" is used more than once.`);
-      } else {
-        setFieldError(fields.id, "");
-        seenIds.add(id);
-      }
+      let msg = "";
+      if (!id) msg = "Enter an ID.";
+      else if (seen.has(id)) msg = "This ID is already used.";
+      seen.add(id);
+      setError(f.id, msg); bad ||= !!msg;
 
-      if (!/^\d+$/.test(arrivalText)) {
-        setFieldError(fields.arrival, "Use a whole number ≥ 0.");
-        errors.push(`Process ${index + 1} arrival must be a whole number ≥ 0.`);
-      } else {
-        arrival = Number(arrivalText);
-        if (!Number.isSafeInteger(arrival)) {
-          setFieldError(fields.arrival, "Enter a safe whole number.");
-          errors.push(`Process ${index + 1} arrival is too large.`);
-        } else {
-          setFieldError(fields.arrival, "");
-        }
-      }
+      msg = /^\d+$/.test(a) && Number.isSafeInteger(Number(a)) ? "" : "Whole number, 0 or more.";
+      setError(f.arrival, msg); bad ||= !!msg;
 
-      if (!/^\d+$/.test(burstText) || Number(burstText) <= 0) {
-        setFieldError(fields.burst, "Use a whole number greater than 0.");
-        errors.push(`Process ${index + 1} burst must be a whole number greater than 0.`);
-      } else {
-        burst = Number(burstText);
-        if (!Number.isSafeInteger(burst)) {
-          setFieldError(fields.burst, "Enter a safe whole number.");
-          errors.push(`Process ${index + 1} burst is too large.`);
-        } else {
-          setFieldError(fields.burst, "");
-        }
-      }
+      msg = /^\d+$/.test(b) && Number(b) > 0 && Number.isSafeInteger(Number(b)) ? "" : "Whole number, 1 or more.";
+      setError(f.burst, msg); bad ||= !!msg;
 
-      if (!/^-?\d+$/.test(priorityText)) {
-        setFieldError(fields.priority, "Use a whole number.");
-        errors.push(`Process ${index + 1} priority must be a whole number.`);
-      } else {
-        priorityValue = Number(priorityText);
-        if (!Number.isSafeInteger(priorityValue)) {
-          setFieldError(fields.priority, "Enter a safe whole number.");
-          errors.push(`Process ${index + 1} priority is too large.`);
-        } else {
-          setFieldError(fields.priority, "");
-        }
-      }
+      msg = /^-?\d+$/.test(pr) && Number.isSafeInteger(Number(pr)) ? "" : "Whole number.";
+      setError(f.priority, msg); bad ||= !!msg;
 
-      return { id, arrival, burst, priority: priorityValue };
+      const sw = tr.querySelector(".swatch");
+      return { id, arrival: Number(a), burst: Number(b), priority: Number(pr), sw };
     });
 
-    if (rows.length === 0) {
-      errors.push("Add at least one process to run a simulation.");
-    }
-    formError.textContent = [...new Set(errors)].join(" ");
-    return errors.length === 0 ? processes : null;
+    list.forEach((p, i) => { p.sw.style.background = i < INKS.length ? INKS[i] : `hsl(${(i * 137.5) % 360} 45% 38%)`; delete p.sw; });
+
+    if (list.length === 0) { formError.textContent = "Add at least one process to run the simulation."; return null; }
+    formError.textContent = bad ? "Fix the boxes marked in red to see the results." : "";
+    return bad ? null : list;
   }
 
   function readQuantum() {
-    const value = quantumInput.value.trim();
-    if (!/^\d+$/.test(value) || Number(value) <= 0 || !Number.isSafeInteger(Number(value))) {
-      quantumInput.setAttribute("aria-invalid", "true");
-      quantumError.textContent = "Enter a whole number greater than 0.";
-      return null;
+    const v = quantumInput.value.trim();
+    const ok = /^\d+$/.test(v) && Number(v) > 0 && Number.isSafeInteger(Number(v));
+    quantumInput.setAttribute("aria-invalid", ok ? "false" : "true");
+    quantumError.textContent = ok ? "" : "Whole number, 1 or more.";
+    return ok ? Number(v) : null;
+  }
+
+  /* ---------------- gantt drawing ---------------- */
+  function drawChart() {
+    if (!current) {
+      chartBox.innerHTML = `<p class="empty">The timeline appears here once every box above is filled in correctly.</p>`;
+      return;
     }
-    quantumInput.setAttribute("aria-invalid", "false");
-    quantumError.textContent = "";
-    return Number(value);
-  }
+    const { processes, results, end } = current;
+    const many = results.length > 1;
+    const left = many ? 92 : 12;
+    const avail = Math.max(320, chartBox.clientWidth || 900);
+    const u = Math.max(26, (avail - left - 8) / end);
+    const width = Math.ceil(left + end * u + 8);
+    const rowH = 40, tickH = 22, gap = 14;
+    const rowTop = (i) => i * (rowH + tickH + gap);
+    const height = rowTop(results.length) - gap + 6;
+    const t = Number(scrub.value);
+    const x = (time) => left + time * u;
 
-  function processColor(processes, id) {
-    const index = processes.findIndex((process) => process.id === id);
-    if (index < 0) return "#aeb8c7";
-    return index < PROCESS_COLORS.length
-      ? PROCESS_COLORS[index]
-      : `hsl(${(index * 137.508) % 360} 62% 55%)`;
-  }
-
-  function escapeHtml(value) {
-    return String(value).replace(/[&<>"']/g, (character) => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;"
-    })[character]);
-  }
-
-  function renderGantt(result, processes) {
-    const longestLabel = Math.max(...result.gantt.map((slice) => slice.id.length));
-    const widthPerUnit = Math.max(42, longestLabel * 8 + 22);
-    const chartWidth = Math.max(720, result.gantt[result.gantt.length - 1].end * widthPerUnit);
-    const plotY = 12;
-    const plotHeight = 38;
-    const scale = chartWidth / result.gantt[result.gantt.length - 1].end;
-    const rects = result.gantt.map((slice) => {
-      const x = slice.start * scale;
-      const segmentWidth = (slice.end - slice.start) * scale;
-      const fill = slice.id === "IDLE" ? "#dce2eb" : processColor(processes, slice.id);
-      return `
-        <g>
-          <rect x="${x}" y="${plotY}" width="${segmentWidth}" height="${plotHeight}" rx="5"
-            fill="${fill}" stroke="var(--surface)" stroke-width="2"></rect>
-          <text x="${x + segmentWidth / 2}" y="${plotY + 24}" text-anchor="middle" class="gantt-label">
-            ${escapeHtml(slice.id)}
-          </text>
-        </g>`;
+    const rowsSvg = results.map((r, i) => {
+      const y0 = rowTop(i);
+      const blocks = r.gantt.map((s) => {
+        const idle = s.id === "IDLE";
+        const w = (s.end - s.start) * u;
+        const dim = s.start >= t && t < end ? " gantt-dim" : "";
+        const fill = idle ? "var(--idle)" : inkFor(processes, s.id);
+        const label = w >= 22
+          ? `<text x="${x(s.start) + w / 2}" y="${y0 + rowH / 2 + 4.5}" text-anchor="middle" class="${idle ? "gantt-idle-label" : "gantt-block-label"}">${idle ? (w >= 40 ? "idle" : "") : esc(s.id)}</text>`
+          : "";
+        return `<g class="${dim.trim()}"><rect x="${x(s.start)}" y="${y0}" width="${w}" height="${rowH}" fill="${fill}" stroke="var(--panel)" stroke-width="1.5"></rect>${label}<title>${esc(s.id)} from ${s.start} to ${s.end}</title></g>`;
+      }).join("");
+      const marks = [...new Set(r.gantt.flatMap((s) => [s.start, s.end]))];
+      const ticks = marks.map((m) =>
+        `<line x1="${x(m)}" x2="${x(m)}" y1="${y0 + rowH}" y2="${y0 + rowH + 5}" class="gantt-axis"></line>
+         <text x="${x(m)}" y="${y0 + rowH + 18}" text-anchor="middle" class="gantt-tick">${m}</text>`).join("");
+      const axis = `<line x1="${x(0)}" x2="${x(end)}" y1="${y0 + rowH}" y2="${y0 + rowH}" class="gantt-axis"></line>`;
+      const name = many ? `<text x="0" y="${y0 + rowH / 2 + 4.5}" class="gantt-row-label">${esc(short(r.name).replace(/ \(q=\d+\)/, ""))}</text>` : "";
+      return name + blocks + axis + ticks;
     }).join("");
-    const markers = result.gantt.map((slice) => {
-      const x = slice.start * scale;
-      return `
-        <g>
-          <line x1="${x}" y1="${plotY + plotHeight + 3}" x2="${x}" y2="${plotY + plotHeight + 8}"
-            class="gantt-marker"></line>
-          <text x="${x}" y="${plotY + plotHeight + 25}" text-anchor="middle" class="gantt-time">
-            ${slice.start}
-          </text>
-        </g>`;
-    }).join("");
-    const lastEnd = result.gantt[result.gantt.length - 1].end;
 
-    const description = result.gantt
-      .map((slice) => `${slice.id} from ${slice.start} to ${slice.end}`)
-      .join("; ");
+    const ph = `<line x1="${x(t)}" x2="${x(t)}" y1="-4" y2="${height - 4}" class="playhead"></line>
+                <path d="M${x(t) - 5} -8 h10 l-5 6 z" class="playhead-cap"></path>`;
 
-    return `
-      <div class="chart-heading">
-        <h4>Gantt chart</h4>
-        <span>Time units</span>
-      </div>
-      <div class="gantt-scroll" role="img" aria-label="${escapeHtml(`${result.name} Gantt chart: ${description}`)}">
-        <svg class="gantt-svg" width="${chartWidth + 1}" height="88" viewBox="0 0 ${chartWidth + 1} 88"
-          xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          ${rects}
-          ${markers}
-          <line x1="${chartWidth}" y1="${plotY + plotHeight + 3}" x2="${chartWidth}" y2="${plotY + plotHeight + 8}"
-            class="gantt-marker"></line>
-          <text x="${chartWidth}" y="${plotY + plotHeight + 25}" text-anchor="middle" class="gantt-time">
-            ${lastEnd}
-          </text>
-        </svg>
-      </div>
-      <p class="chart-caption">Each block is labeled with its process ID; idle CPU time is shown as IDLE.</p>`;
+    const desc = results.map((r) => `${short(r.name)}: ${r.gantt.map((s) => `${s.id} ${s.start} to ${s.end}`).join(", ")}`).join(". ");
+    chartBox.innerHTML = `<svg width="${width}" height="${height + 10}" viewBox="0 -10 ${width} ${height + 10}" role="img" aria-label="${esc(desc)}">${rowsSvg}${ph}</svg>`;
   }
 
-  function renderResult(result, processes) {
-    const rows = result.processes.map((process) => `
-      <tr>
-        <td><span class="process-name">
-          <span class="process-dot" style="--process-color:${processColor(processes, process.id)}" aria-hidden="true"></span>
-          ${escapeHtml(process.id)}
-        </span></td>
-        <td>${process.arrival}</td>
-        <td>${process.burst}</td>
-        <td>${process.priority}</td>
-        <td>${process.completion}</td>
-        <td>${process.turnaround}</td>
-        <td>${process.waiting}</td>
-      </tr>`).join("");
+  /* ---------------- what is happening at time t ---------------- */
+  function drawState() {
+    if (!current) { stateBox.innerHTML = ""; return; }
+    const t = Number(scrub.value);
+    clock.textContent = `t = ${t}`;
+    const { results } = current;
 
-    return `
-      <article class="result-card">
-        <div class="result-title-row">
-          <h3>${escapeHtml(result.name)}</h3>
-          <span class="pill">${result.processes.length} processes</span>
-        </div>
-        <div class="table-scroll result-table-scroll">
-          <table class="result-table">
-            <caption class="sr-only">${escapeHtml(result.name)} process completion and timing results</caption>
-            <thead><tr>
-              <th scope="col">ID</th><th scope="col">Arrival</th><th scope="col">Burst</th>
-              <th scope="col">Priority</th><th scope="col">Completion</th>
-              <th scope="col">Turnaround</th><th scope="col">Waiting</th>
-            </tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
-        ${renderGantt(result, processes)}
-        <div class="metrics-grid" aria-label="Performance metrics">
-          <div class="metric"><span class="metric-label">Average waiting time</span>
-            <span class="metric-value">${result.averageWaiting.toFixed(2)}</span></div>
-          <div class="metric"><span class="metric-label">Average turnaround time</span>
-            <span class="metric-value">${result.averageTurnaround.toFixed(2)}</span></div>
-          <div class="metric"><span class="metric-label">CPU utilization</span>
-            <span class="metric-value">${result.utilization.toFixed(2)}%</span></div>
-        </div>
-      </article>`;
+    if (results.length > 1) {
+      stateBox.innerHTML = `<dl class="state">${results.map((r) => {
+        const s = r.gantt.find((g) => g.start <= t && t < g.end);
+        return `<div><dt>${esc(short(r.name).replace(/ \(q=\d+\)/, ""))}</dt><dd>${s ? esc(s.id === "IDLE" ? "idle" : s.id) : "done"}</dd></div>`;
+      }).join("")}</dl>`;
+      return;
+    }
+
+    const r = results[0];
+    const s = r.gantt.find((g) => g.start <= t && t < g.end);
+    const running = s && s.id !== "IDLE" ? s.id : null;
+    const done = r.processes.filter((p) => p.completion <= t).map((p) => p.id);
+    const waiting = r.processes.filter((p) => p.arrival <= t && p.completion > t && p.id !== running).map((p) => p.id);
+    const notYet = r.processes.filter((p) => p.arrival > t).map((p) => p.id);
+    const item = (label, list) => `<div><dt>${label}</dt><dd>${list.length ? esc(list.join(", ")) : "none"}</dd></div>`;
+    stateBox.innerHTML = `<dl class="state">
+      ${item("Running", running ? [running] : (s ? ["CPU idle"] : []))}
+      ${item("Waiting", waiting)}
+      ${item("Not arrived", notYet)}
+      ${item("Finished", done)}</dl>`;
   }
 
-  function bestIndex(results, metric) {
-    return results.reduce(
-      (best, result, index) => result[metric] < results[best][metric] ? index : best,
-      0
-    );
+  /* ---------------- results below the board ---------------- */
+  function processTable(r) {
+    const sorted = r.processes;
+    return `<div class="table-wrap"><table class="data">
+      <thead><tr><th scope="col">Process</th><th scope="col">Arrival</th><th scope="col">Burst</th><th scope="col">Priority</th>
+        <th scope="col">Completion</th><th scope="col">Turnaround</th><th scope="col">Waiting</th></tr></thead>
+      <tbody>${sorted.map((p) => `<tr><td>${esc(p.id)}</td><td>${p.arrival}</td><td>${p.burst}</td><td>${p.priority}</td>
+        <td>${p.completion}</td><td>${p.turnaround}</td><td>${p.waiting}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td>Average</td><td></td><td></td><td></td><td></td><td>${fmt(r.averageTurnaround)}</td><td>${fmt(r.averageWaiting)}</td></tr></tfoot>
+    </table></div>`;
   }
 
-  function renderBarChart(results, metric, title, winner) {
-    const maximum = Math.max(...results.map((result) => result[metric]), 0);
-    const rows = results.map((result, index) => {
-      const width = maximum === 0 ? 0 : (100 * result[metric]) / maximum;
-      return `
-        <div class="bar-row${index === winner ? " is-best" : ""}">
-          <span class="bar-label">${escapeHtml(result.name)}</span>
-          <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width:${width}%"></span></span>
-          <span class="bar-value">${result[metric].toFixed(2)}</span>
+  function drawResults() {
+    if (!current) { resultsBox.innerHTML = ""; return; }
+    const { results } = current;
+
+    if (results.length === 1) {
+      const r = results[0];
+      resultsBox.innerHTML = `
+        <h2>${esc(r.name)} results</h2>
+        <div class="results-grid">
+          <div>${processTable(r)}
+            <p class="formula">Turnaround = completion − arrival. Waiting = turnaround − burst.</p></div>
+          <div class="totals">
+            <p class="total"><span class="num">${fmt(r.averageWaiting)}</span><span>average waiting time</span></p>
+            <p class="total"><span class="num">${fmt(r.averageTurnaround)}</span><span>average turnaround time</span></p>
+            <p class="total"><span class="num">${fmt(r.utilization)}%</span><span>CPU utilization</span></p>
+          </div>
         </div>`;
-    }).join("");
+      return;
+    }
 
-    return `<section class="bar-chart" aria-label="${title} bar chart">
-      <h4>${title}</h4>${rows}
-    </section>`;
+    const best = results.reduce((b, r) => (r.averageWaiting < b.averageWaiting ? r : b));
+    const ties = results.filter((r) => r.averageWaiting === best.averageWaiting).map((r) => short(r.name));
+    const max = Math.max(...results.map((r) => r.averageWaiting), 0.0001);
+    resultsBox.innerHTML = `
+      <h2>Comparison</h2>
+      <p class="verdict">Lowest average waiting time: <strong>${esc(ties.join(" and "))}</strong> at ${fmt(best.averageWaiting)} time units.</p>
+      <div class="results-grid">
+        <div class="table-wrap"><table class="data">
+          <thead><tr><th scope="col">Algorithm</th><th scope="col">Avg waiting</th><th scope="col">Avg turnaround</th><th scope="col">CPU utilization</th></tr></thead>
+          <tbody>${results.map((r) => `<tr class="${r.averageWaiting === best.averageWaiting ? "best" : ""}">
+            <td>${esc(r.name)}</td><td>${fmt(r.averageWaiting)}</td><td>${fmt(r.averageTurnaround)}</td><td>${fmt(r.utilization)}%</td></tr>`).join("")}</tbody>
+        </table></div>
+        <div class="bars" aria-label="Average waiting time by algorithm">
+          ${results.map((r) => `<div class="bar ${r.averageWaiting === best.averageWaiting ? "best" : ""}">
+            <span>${esc(short(r.name))}</span>
+            <span class="track"><span class="fill" style="display:block;width:${(100 * r.averageWaiting) / max}%"></span></span>
+            <span class="num">${fmt(r.averageWaiting)}</span></div>`).join("")}
+        </div>
+      </div>
+      <div style="margin-top:24px">
+        ${results.map((r) => `<details class="detail"><summary>${esc(r.name)}: process table</summary>${processTable(r)}</details>`).join("")}
+      </div>`;
   }
 
-  function renderComparison(results) {
-    const bestWaiting = bestIndex(results, "averageWaiting");
-    const bestTurnaround = bestIndex(results, "averageTurnaround");
-    const rows = results.map((result, index) => `
-      <tr>
-        <td>${escapeHtml(result.name)}</td>
-        <td class="${index === bestWaiting ? "best-cell" : ""}">
-          ${result.averageWaiting.toFixed(2)}
-          ${index === bestWaiting ? '<span class="best-badge">Best</span>' : ""}
-        </td>
-        <td class="${index === bestTurnaround ? "best-cell" : ""}">
-          ${result.averageTurnaround.toFixed(2)}
-          ${index === bestTurnaround ? '<span class="best-badge">Best</span>' : ""}
-        </td>
-        <td>${result.utilization.toFixed(2)}%</td>
-      </tr>`).join("");
-
-    return `
-      <article class="result-card">
-        <div class="result-title-row">
-          <h3>Algorithm comparison</h3>
-          <span class="pill">Lower averages are better</span>
-        </div>
-        <div class="table-scroll">
-          <table class="comparison-table">
-            <caption class="sr-only">Performance comparison across all scheduling algorithms</caption>
-            <thead><tr>
-              <th scope="col">Algorithm</th><th scope="col">Avg waiting</th>
-              <th scope="col">Avg turnaround</th><th scope="col">CPU utilization</th>
-            </tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
-        <div class="comparison-charts">
-          ${renderBarChart(results, "averageWaiting", "Average waiting time", bestWaiting)}
-          ${renderBarChart(results, "averageTurnaround", "Average turnaround time", bestTurnaround)}
-        </div>
-        <p class="chart-caption">Best algorithms are highlighted in green and marked in the comparison table.</p>
-      </article>
-      ${results.map((result) => renderResult(result, results[0].processes)).join("")}`;
+  /* ---------------- run everything ---------------- */
+  function stop() {
+    clearInterval(timer); timer = null;
+    playButton.textContent = "Play";
+    playButton.setAttribute("aria-label", "Play timeline");
   }
 
-  function showEmptyState(message) {
-    resultsContent.innerHTML = `<div class="empty-state"><strong>Results unavailable</strong>${escapeHtml(message)}</div>`;
-  }
-
-  function runSimulation() {
+  function run() {
+    stop();
     const processes = readProcesses();
-    const needsQuantum = algorithmSelect.value === "rr" || algorithmSelect.value === "compare";
-    const quantum = needsQuantum ? readQuantum() : 1;
-    if (!processes || quantum === null) {
-      showEmptyState("Correct the highlighted inputs, then run the simulation again.");
-      return;
-    }
+    const needsQ = algo === "rr" || algo === "compare";
+    quantumField.hidden = !needsQ;
+    const q = needsQ ? readQuantum() : 1;
 
-    if (algorithmSelect.value === "compare") {
-      resultsContent.innerHTML = renderComparison(compareAll(processes, quantum));
-      return;
+    if (!processes || q === null) {
+      current = null;
+    } else {
+      const results = algo === "compare" ? compareAll(processes, q)
+        : algo === "rr" ? [roundRobin(processes, q)]
+        : [({ fcfs, sjf, priority })[algo](processes)];
+      const end = Math.max(...results.map((r) => r.gantt[r.gantt.length - 1].end));
+      current = { processes, results, end };
+      scrub.max = String(end);
+      scrub.value = String(end);
+      boardSub.textContent = algo === "compare"
+        ? `All four algorithms on the same time axis, quantum ${q}.`
+        : `${results[0].name}, finishes at time ${end}.`;
     }
-
-    const algorithms = { fcfs, sjf, priority };
-    const result = algorithmSelect.value === "rr"
-      ? roundRobin(processes, quantum)
-      : algorithms[algorithmSelect.value](processes);
-    resultsContent.innerHTML = renderResult(result, processes);
+    playButton.disabled = scrub.disabled = !current;
+    drawChart(); drawState(); drawResults();
   }
 
-  function validateAndMaybeRun() {
-    if (hasSubmitted) runSimulation();
-    else readProcesses();
-  }
-
-  rowContainer.addEventListener("input", validateAndMaybeRun);
-  document.getElementById("add-process").addEventListener("click", () => {
-    addProcessRow();
-    validateAndMaybeRun();
-    rowContainer.lastElementChild.querySelector("input").focus();
+  /* ---------------- events ---------------- */
+  rows.addEventListener("input", run);
+  $("add-process").addEventListener("click", () => {
+    addRow();
+    rows.lastElementChild.querySelector("input").focus();
+    run();
+  });
+  $("load-sample").addEventListener("click", () => {
+    rows.replaceChildren();
+    SAMPLE_PROCESSES.forEach((p) => addRow(p));
+    run();
+  });
+  $("clear-all").addEventListener("click", () => {
+    rows.replaceChildren();
+    addRow();
+    run();
   });
 
-  document.getElementById("load-sample").addEventListener("click", () => {
-    rowContainer.replaceChildren();
-    SAMPLE_PROCESSES.forEach((process) => addProcessRow(process));
-    formError.textContent = "";
-    if (hasSubmitted) runSimulation();
+  document.querySelectorAll("#algo-group button").forEach((b) => {
+    b.addEventListener("click", () => {
+      algo = b.dataset.algo;
+      document.querySelectorAll("#algo-group button").forEach((o) => o.setAttribute("aria-checked", String(o === b)));
+      run();
+    });
+  });
+  // arrow keys move between algorithm choices
+  $("algo-group").addEventListener("keydown", (e) => {
+    const list = [...document.querySelectorAll("#algo-group button")];
+    const i = list.indexOf(document.activeElement);
+    if (i < 0 || !["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(e.key)) return;
+    e.preventDefault();
+    const next = list.at((i + (e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1)) % list.length);
+    next.focus(); next.click();
   });
 
-  algorithmSelect.addEventListener("change", () => {
-    const needsQuantum = algorithmSelect.value === "rr" || algorithmSelect.value === "compare";
-    quantumField.hidden = !needsQuantum;
-    if (hasSubmitted) runSimulation();
-  });
-  quantumInput.addEventListener("input", () => {
-    if (hasSubmitted && (algorithmSelect.value === "rr" || algorithmSelect.value === "compare")) {
-      runSimulation();
-    }
+  quantumInput.addEventListener("input", run);
+  $("q-up").addEventListener("click", () => { quantumInput.value = String((Number(quantumInput.value) || 0) + 1); run(); });
+  $("q-down").addEventListener("click", () => { quantumInput.value = String(Math.max(1, (Number(quantumInput.value) || 2) - 1)); run(); });
+
+  scrub.addEventListener("input", () => { drawChart(); drawState(); });
+  playButton.addEventListener("click", () => {
+    if (timer) { stop(); return; }
+    if (Number(scrub.value) >= Number(scrub.max)) scrub.value = "0";
+    playButton.textContent = "Pause";
+    playButton.setAttribute("aria-label", "Pause timeline");
+    drawChart(); drawState();
+    timer = setInterval(() => {
+      const t = Number(scrub.value) + 1;
+      scrub.value = String(t);
+      drawChart(); drawState();
+      if (t >= Number(scrub.max)) stop();
+    }, 550);
   });
 
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    hasSubmitted = true;
-    runSimulation();
+  let resizeTimer;
+  window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawChart, 120); });
+
+  $("theme-toggle").addEventListener("click", (e) => {
+    const dark = document.documentElement.dataset.theme !== "dark";
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    e.currentTarget.setAttribute("aria-pressed", String(dark));
+    e.currentTarget.textContent = dark ? "Graph paper mode" : "Blueprint mode";
   });
 
-  themeToggle.addEventListener("click", () => {
-    const isDark = document.documentElement.dataset.theme !== "dark";
-    document.documentElement.dataset.theme = isDark ? "dark" : "light";
-    themeToggle.setAttribute("aria-pressed", String(isDark));
-    themeToggle.querySelector(".theme-label").textContent = isDark ? "Light mode" : "Dark mode";
-    document.querySelector('meta[name="theme-color"]').content = isDark ? "#101725" : "#f4f7fb";
-  });
-
-  SAMPLE_PROCESSES.forEach((process) => addProcessRow(process));
-  runSimulation();
+  SAMPLE_PROCESSES.forEach((p) => addRow(p));
+  run();
 }

@@ -1,102 +1,111 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f4f7fb">
-    <title>CPU Scheduling Simulator</title>
-    <link rel="stylesheet" href="style.css">
-    <script src="script.js" defer></script>
-  </head>
-  <body>
-    <div class="page-shell">
-      <header class="site-header">
-        <div class="brand-mark" aria-hidden="true">CS</div>
-        <div class="header-copy">
-          <p class="eyebrow">OPERATING SYSTEMS · INTERACTIVE LAB</p>
-          <h1>CPU Scheduling Simulator</h1>
-          <p class="subtitle">Explore how scheduling decisions shape process performance.</p>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CPU Scheduling Simulator</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <div class="sheet">
+
+    <header class="masthead">
+      <div>
+        <h1>CPU Scheduling Simulator</h1>
+        <p class="lede">Enter your processes, choose an algorithm, and watch how the CPU is shared over time.</p>
+      </div>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">Blueprint mode</button>
+    </header>
+
+    <section class="setup" aria-label="Simulation setup">
+      <div class="panel processes-panel">
+        <div class="panel-head">
+          <h2>Processes</h2>
+          <div class="panel-actions">
+            <button class="btn btn-plain" id="load-sample" type="button">Load sample</button>
+            <button class="btn btn-plain" id="clear-all" type="button">Clear</button>
+          </div>
         </div>
-        <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
-          <span class="theme-icon" aria-hidden="true">◐</span>
-          <span class="theme-label">Dark mode</span>
-        </button>
-      </header>
+        <div class="table-wrap">
+          <table class="process-table">
+            <caption class="sr-only">Process ID, arrival time, burst time and priority</caption>
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">Arrival</th>
+                <th scope="col">Burst</th>
+                <th scope="col">Priority</th>
+                <th scope="col"><span class="sr-only">Remove</span></th>
+              </tr>
+            </thead>
+            <tbody id="process-rows"></tbody>
+          </table>
+        </div>
+        <button class="btn btn-add" id="add-process" type="button">Add process</button>
+        <p class="hint">Times are whole units. A smaller priority number runs first.</p>
+      </div>
 
-      <main>
-        <section class="card input-card" aria-labelledby="process-heading">
-          <div class="section-heading">
-            <div>
-              <p class="eyebrow">SIMULATION SETUP</p>
-              <h2 id="process-heading">Processes</h2>
-              <p class="section-description">Define each process before running a scheduling algorithm.</p>
-            </div>
-            <button class="button button-secondary" id="load-sample" type="button">Load sample data</button>
+      <div class="panel algo-panel">
+        <h2 id="algo-heading">Algorithm</h2>
+        <div class="segmented" role="radiogroup" aria-labelledby="algo-heading" id="algo-group">
+          <button type="button" role="radio" aria-checked="true" data-algo="fcfs">
+            <strong>FCFS</strong><span>First come, first served</span>
+          </button>
+          <button type="button" role="radio" aria-checked="false" data-algo="sjf">
+            <strong>SJF</strong><span>Shortest burst first</span>
+          </button>
+          <button type="button" role="radio" aria-checked="false" data-algo="priority">
+            <strong>Priority</strong><span>Smallest number first</span>
+          </button>
+          <button type="button" role="radio" aria-checked="false" data-algo="rr">
+            <strong>Round Robin</strong><span>Equal time slices</span>
+          </button>
+          <button type="button" role="radio" aria-checked="false" data-algo="compare">
+            <strong>Compare all</strong><span>All four on one timeline</span>
+          </button>
+        </div>
+
+        <div class="quantum" id="quantum-field" hidden>
+          <label for="quantum">Time quantum</label>
+          <div class="stepper">
+            <button type="button" class="step" id="q-down" aria-label="Decrease quantum">−</button>
+            <input id="quantum" type="text" inputmode="numeric" value="2" autocomplete="off" aria-describedby="quantum-error">
+            <button type="button" class="step" id="q-up" aria-label="Increase quantum">+</button>
           </div>
+          <span class="field-error" id="quantum-error"></span>
+        </div>
 
-          <div class="table-scroll">
-            <table class="process-table">
-              <caption class="sr-only">Process arrival, burst, and priority inputs</caption>
-              <thead>
-                <tr>
-                  <th scope="col">ID</th>
-                  <th scope="col">Arrival</th>
-                  <th scope="col">Burst</th>
-                  <th scope="col">Priority</th>
-                  <th scope="col" aria-label="Actions"></th>
-                </tr>
-              </thead>
-              <tbody id="process-rows"></tbody>
-            </table>
-          </div>
+        <p class="form-error" id="form-error" role="alert"></p>
+      </div>
+    </section>
 
-          <div class="table-actions">
-            <button class="button button-quiet" id="add-process" type="button">
-              <span aria-hidden="true">＋</span> Add process
-            </button>
-            <span class="input-hint">Lower priority numbers run first.</span>
-          </div>
-          <p class="form-error" id="form-error" role="alert" aria-live="polite"></p>
+    <section class="board" aria-labelledby="board-heading">
+      <div class="board-head">
+        <h2 id="board-heading">CPU timeline</h2>
+        <p class="board-sub" id="board-sub"></p>
+      </div>
+      <div class="board-paper">
+        <div class="chart-scroll" id="chart-scroll"></div>
+      </div>
+      <div class="playback">
+        <button class="btn btn-play" id="play" type="button" aria-label="Play timeline">Play</button>
+        <label class="sr-only" for="scrub">Time</label>
+        <input type="range" id="scrub" min="0" max="10" value="0" step="1">
+        <output id="clock" for="scrub" class="clock">t = 0</output>
+      </div>
+      <div class="state" id="state" aria-live="polite"></div>
+    </section>
 
-          <form id="simulation-form" novalidate>
-            <div class="run-controls">
-              <div class="control-field algorithm-field">
-                <label for="algorithm">Scheduling algorithm</label>
-                <select id="algorithm" name="algorithm">
-                  <option value="fcfs">FCFS</option>
-                  <option value="sjf">SJF (non-preemptive)</option>
-                  <option value="priority">Priority (non-preemptive)</option>
-                  <option value="rr">Round Robin</option>
-                  <option value="compare">Compare All</option>
-                </select>
-              </div>
-              <div class="control-field quantum-field" id="quantum-field" hidden>
-                <label for="quantum">Time quantum</label>
-                <input id="quantum" name="quantum" type="text" inputmode="numeric" value="2" autocomplete="off" aria-describedby="quantum-error">
-                <span class="field-error" id="quantum-error"></span>
-              </div>
-              <button class="button button-primary run-button" type="submit">
-                Run simulation <span aria-hidden="true">→</span>
-              </button>
-            </div>
-          </form>
-        </section>
+    <section class="results" id="results" aria-live="polite"></section>
 
-        <section class="results-section" aria-labelledby="results-heading" aria-live="polite">
-          <div class="section-heading results-heading">
-            <div>
-              <p class="eyebrow">SIMULATION OUTPUT</p>
-              <h2 id="results-heading">Results</h2>
-            </div>
-          </div>
-          <div id="results-content"></div>
-        </section>
-      </main>
-
-      <footer class="site-footer">
-        <span>CPU Scheduling Simulator</span>
-        <span>Built for learning · Runs locally in your browser</span>
-      </footer>
-    </div>
-  </body>
+    <footer class="title-block" aria-label="Project details">
+      <table>
+        <tr><th scope="row">Project</th><td colspan="3">CPU Scheduling Algorithm Simulator and Performance Comparison</td></tr>
+        <tr><th scope="row">Course</th><td>Operating Systems</td><th scope="row">Algorithms</th><td>FCFS, SJF, Priority, Round Robin</td></tr>
+        <tr><th scope="row">Students</th><td>Faizan Malik (65667)</td><td colspan="2">Ali Hamza (64778)</td></tr>
+      </table>
+    </footer>
+  </div>
+</body>
 </html>
